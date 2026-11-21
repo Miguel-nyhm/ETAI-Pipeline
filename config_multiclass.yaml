@@ -61,8 +61,11 @@ preprocessing:
   mnar_indicator_sources: ["priors_count", "c_charge_degree"]   # get a _was_missing flag
   random_state: 42
   imputation:
-    numeric_strategy: "median"
+    numeric_strategy: "median"      # median | mean | knn | iterative | random_forest  (week 10)
     categorical_strategy: "most_frequent"
+    n_neighbors: 5                  # knn: neighbours averaged to fill a gap
+    max_iter: 10                    # iterative, random_forest: refinement passes
+    n_estimators: 50                # random_forest: trees per column
 
 # Week 4: how models are evaluated -- stratified k-fold CV on the development set.
 # These are the OUTER folds for nested CV too. Same random_state = same folds every run.
@@ -165,3 +168,4 @@ model:
 output:
   results_dir: "results_multiclass"
   scoreboard: "results_multiclass/runs.csv"
+  model_path: "models/model_multiclass.joblib"   # week 10: separate path so a multiclass run doesn't overwrite the binary model predict.py loads

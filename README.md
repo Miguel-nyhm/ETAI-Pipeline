@@ -4,6 +4,53 @@ Number:20260658
 
 Name:Miguel Guerreiro
 
+## WEEK 10 — Missing data
+
+Imputation used to be hardcoded to the median, buried in `build_preprocessor`. Now it's a config switch — `numeric_strategy` picks one of five imputers, from a plain mean up to MICE and missForest. One line in `config.yaml`:
+```yaml
+preprocessing:
+  imputation:
+    numeric_strategy: "median"   # median | mean | knn | iterative | random_forest
+    n_neighbors: 5               # knn
+    max_iter: 10                 # iterative, random_forest
+    n_estimators: 50             # random_forest (trees per column)
+```
+
+| `numeric_strategy` | scikit-learn | the idea |
+|---|---|---|
+| `median` · `mean` | `SimpleImputer` | the baseline to beat (default) |
+| `knn` | `KNNImputer` | fill from the *k* most similar complete rows |
+| `iterative` | `IterativeImputer` | **MICE** — each column regressed on the others; one completed dataset |
+| `random_forest` | `IterativeImputer(RandomForestRegressor())` | **missForest** — the same loop, a random forest per column |
+
+MICE and missForest are literally the *same* scikit-learn object (`IterativeImputer`); only the per-column regressor changes.
+
+**What changed.** `src/preprocessing.py` got a `_NUMERIC_IMPUTERS` registry, and `build_preprocessor()` now scales numeric columns *before* imputing. The imputer is printed, saved in the report header and logged to `runs.csv`.
+
+**Why scale first?** KNN/MICE/missForest compare columns to each other, so they need everything on one scale or the widest-range column dominates. For the default median it changes nothing — XGBoost is a tree, trees only care about value *order*, and rescaling doesn't touch that. So the new imputers work right and the old median run is untouched.
+
+**Why features only, never the label.** Imputing by class looks great (ROC 0.724 → 0.790) but it's just leakage — the filled value *is* the label — and there's no label at prediction time anyway. So every imputer here learns from features only.
+
+The catch: these methods only beat the median if they can *see* a column that predicts the gap. In the notebook probe, letting the imputer see `age_cat` roughly **halves** the error on `age`; with only the five numeric columns (which barely predict each other) they've got nothing to work with — so I didn't expect them to help here.
+
+**And they didn't.** Ran all four (tuning off, 5-fold) and compared with the corrected paired t-test (`compare_imputers.py`):
+
+| vs `median` (roc_auc) | mean | diff | p |
+|---|---|---|---|
+| **median** | 0.7240 | — | — |
+| knn | 0.7252 | +0.0012 | 0.632 |
+| iterative (MICE) | 0.7237 | −0.0002 | 0.933 |
+| random_forest (missForest) | 0.7232 | −0.0008 | 0.545 |
+
+Nothing beats median (p ≥ 0.6 everywhere), so **I keep median** — the others cost way more and buy nothing. They'd only pull ahead if they could see a column like `age_cat` (that's Challenge B2).
+
+**Saving the model and predicting new people.** A run used to refit the best pipeline on all development rows and then throw it away. Now `main.py` saves that fitted pipeline to `models/model.joblib` (`output.model_path`), and a new `predict.py` loads it to score a CSV of new people from the terminal — with no training:
+```bash
+python main.py                                                # trains, evaluates, saves models/model.joblib
+python predict.py data/compas_new_people.csv predictions.csv  # 20 rows in -> 20 rows out
+```
+The output has one row per input row: `id`, `probability` (of reoffending) and `prediction` (at the 0.5 threshold). The saved file is the *whole fitted Pipeline* — every median, category mean and scaling value learned in training — so a new person goes through exactly the same steps with the same learned values, and nothing is re-learned on the new data. `predict.py` cleans the new file with the training rules but **does not** drop duplicates (every row needs an answer), which is why all 20 new people come out with a prediction — including one with `priors_count = "?"`, one with no `age`, one with a charge degree `"X"` never seen in training, and the same person listed twice. `models/` and `predictions.csv` are git-ignored (generated, not source).
+
 ## WEEK 9 — Beyond COMPAS
 
 This week the pipeline had to leave COMPAS's binary target behind. Of the teacher's two options (new dataset / new kind of target) I took **Option B: a new kind of target** — predicting COMPAS's own three-level risk label `score_text` (**Low / Medium / High**) instead of binary `two_year_recid`. Same data, same framework; the point was to find every place the pipeline had quietly assumed *two* classes and make it class-count-agnostic, without breaking the binary run.
@@ -166,6 +213,7 @@ This table is updated after each practical class, so you can always see what cha
 | 6–7 | Boosting & probability-based metrics | `gradient_boosting`, `hist_gradient_boosting` and `naive_bayes` added to `src/model.py`; evaluation rewritten to score out-of-fold **probabilities** on eight metrics with `roc_auc` as the selection metric (`src/evaluate.py`, `src/tuning.py`); a no-model floor (dummy) and a persistent scoreboard at `results/runs.csv` (`src/results.py`, `main.py`); `compare_models.py` fills the whole board in one run |
 | 8 | XGBoost & feature selection | `xgboost` (`XGBClassifier`) added to `src/model.py`; a learned `VoteSelector` step between preprocessing and the model, `build_pipeline` now taking a selection config and a cache `memory` folder; `corrected_paired_test` added to `src/evaluate.py`; `config.yaml` gains the `xgboost` search space and a `feature_selection` section; `main.py` tunes `select__min_votes` with the model, prints the features kept, and records the selection setting on the scoreboard (`src/results.py`) |
 | 9 | Beyond COMPAS — a new kind of target | `main.py` reads the config path as a command-line argument and maps string labels to integers via a new `data.target_labels` key; `config_multiclass.yaml` added for the 3-class `score_text` target (one-hot encoding, `roc_auc_ovr`, macro metrics, output to `results_multiclass/`); `src/evaluate.py`, `src/tuning.py` and `src/model.py` made class-count-agnostic (full probability matrix, `argmax` confusion matrix, top-class fairness FPR, multiclass-safe L1 selector with the `saga` solver) — every change branches on the number of classes so the binary run stays byte-identical |
+| 10 | Missing data, imputation & deployment | `src/preprocessing.py` gains a `_NUMERIC_IMPUTERS` registry (`median`, `mean`, `knn`, `iterative`/MICE, `random_forest`/missForest) and `build_preprocessor()` now **scales numeric columns before imputing**, so distance- and model-based imputers compare columns on one scale; `config.yaml` / `config_multiclass.yaml` gain `imputation` options and `output.model_path`; the chosen imputer is printed, written to the report header (`src/results.py`) and recorded in `runs.csv`; `main.py` now **saves the final fitted pipeline** to `models/model.joblib`, and a new `predict.py` loads it to score a CSV of new people from the terminal (one row out per row in); `.gitignore` gets `models/` and `predictions.csv`. Every imputer learns from the features only, never the target, so it runs unchanged at prediction time |
 
 ## Environment setup
 

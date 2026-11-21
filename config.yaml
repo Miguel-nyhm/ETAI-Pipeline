@@ -60,8 +60,11 @@ preprocessing:
   mnar_indicator_sources: ["priors_count", "c_charge_degree"]   # get a _was_missing flag
   random_state: 42
   imputation:
-    numeric_strategy: "median"
+    numeric_strategy: "median"      # median | mean | knn | iterative | random_forest  (week 10)
     categorical_strategy: "most_frequent"
+    n_neighbors: 5                  # knn: neighbours averaged to fill a gap
+    max_iter: 10                    # iterative, random_forest: refinement passes
+    n_estimators: 50                # random_forest: trees per column
 
 # Week 4: how models are evaluated -- stratified k-fold CV on the development set.
 # These are the OUTER folds for nested CV too. Same random_state = same folds every run.
@@ -80,7 +83,7 @@ cv:
 # that matches `model.type` below. Keys are Pipeline parameter names (step__param).
 # Ensembles take minutes per run: set enabled:false or a small n_trials while testing.
 tuning:
-  enabled: true
+  enabled: false
   n_trials: 30
   n_splits: 5          # INNER folds used to score each trial
   random_state: 42     # seeds the sampler and those folds
@@ -137,7 +140,7 @@ tuning:
 # `min_votes` is a hyperparameter: when tuning is on, `search_space` joins the model's search
 # space and nested CV picks it honestly. Set enabled:false to run without selection.
 feature_selection:
-  enabled: true
+  enabled: false
   min_votes: 2                                      # 1 (keep almost all) .. 3 (keep only unanimous)
   random_state: 42
   search_space:                                     # tuned together with the model when tuning is on
@@ -164,3 +167,4 @@ model:
 output:
   results_dir: "results"            # each run's full report is saved here as a timestamped .txt file
   scoreboard: "results/runs.csv"    # week 7: one row per run, appended -- the model comparison board
+  model_path: "models/model.joblib" # week 10: the final fitted pipeline, loaded by predict.py (overwritten each run)

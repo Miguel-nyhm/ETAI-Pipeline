@@ -27,7 +27,9 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline
-from sklearn.impute import SimpleImputer
+from sklearn.experimental import enable_iterative_imputer  # noqa: F401  (makes IterativeImputer importable)
+from sklearn.impute import SimpleImputer, KNNImputer, IterativeImputer
+from sklearn.ensemble import RandomForestRegressor
 from sklearn.preprocessing import (
     OneHotEncoder, OrdinalEncoder, TargetEncoder, StandardScaler, MinMaxScaler, RobustScaler,
 )
@@ -167,25 +169,51 @@ _ENCODERS = {
     "target": lambda seed: TargetEncoder(target_type="binary", cv=StratifiedKFold(5, shuffle=True, random_state=seed)),
 }
 
+# Week 10: numeric imputers, one entry per `numeric_strategy` (like _SCALERS / _ENCODERS).
+# Each takes the `imputation` config block and a seed. "iterative" is MICE with one completed
+# dataset (each gap = the regression's best guess); "random_forest" is the missForest idea
+# (each column predicted from the others by a random forest). All learn only from the FEATURE
+# columns, never from the target, so they also run unchanged on the data we predict for.
+_NUMERIC_IMPUTERS = {
+    "median": lambda cfg, seed: SimpleImputer(strategy="median"),
+    "mean": lambda cfg, seed: SimpleImputer(strategy="mean"),
+    "knn": lambda cfg, seed: KNNImputer(n_neighbors=cfg.get("n_neighbors", 5)),
+    "iterative": lambda cfg, seed: IterativeImputer(max_iter=cfg.get("max_iter", 10), random_state=seed),
+    "random_forest": lambda cfg, seed: IterativeImputer(
+        estimator=RandomForestRegressor(n_estimators=cfg.get("n_estimators", 50), min_samples_leaf=5,
+                                        random_state=seed, n_jobs=-1),
+        max_iter=cfg.get("max_iter", 10), random_state=seed),
+}
+
 
 def build_preprocessor(preprocessing_config: dict) -> ColumnTransformer:
-    """Factory: a leak-safe ColumnTransformer for the chosen encoder/scaler pair
+    """Factory: a leak-safe ColumnTransformer for the chosen imputer/encoder/scaler
     (read from config, not hardcoded). Nothing is fit here — fitting happens on the
-    training rows of each fold, because this object sits inside the model Pipeline."""
+    training rows of each fold, because this object sits inside the model Pipeline.
+
+    Week 10: numeric columns are SCALED FIRST, THEN IMPUTED. Distance- and model-based
+    imputers (knn, iterative, random_forest) compare columns to one another, so every
+    column must be on one scale; scikit-learn's scalers ignore NaN when they learn the
+    scale, so scaling before imputing is safe. The numeric imputer is chosen by
+    `numeric_strategy` ("median" keeps the earlier behaviour)."""
     encoder_name = preprocessing_config["encoder"]
     scaler_name = preprocessing_config["scaler"]
     numeric_features = preprocessing_config["numeric_features"]
     categorical_features = preprocessing_config["categorical_features"]
     mnar_indicator_sources = preprocessing_config.get("mnar_indicator_sources", [])
     imputation = preprocessing_config.get("imputation", {})
+    seed = preprocessing_config.get("random_state")
 
     scaler_factory = _SCALERS[scaler_name]
     scaler = scaler_factory() if callable(scaler_factory) else scaler_factory
-    encoder = _ENCODERS[encoder_name](preprocessing_config.get("random_state"))
+    encoder = _ENCODERS[encoder_name](seed)
+    numeric_strategy = imputation.get("numeric_strategy", "median")
+    if numeric_strategy not in _NUMERIC_IMPUTERS:
+        raise ValueError(f"Unknown numeric_strategy: {numeric_strategy}. Options: {list(_NUMERIC_IMPUTERS)}")
 
     numeric_pipeline = Pipeline([
-        ("impute", SimpleImputer(strategy=imputation.get("numeric_strategy", "median"))),
         ("scale", scaler),
+        ("impute", _NUMERIC_IMPUTERS[numeric_strategy](imputation, seed)),
     ])
     categorical_pipeline = Pipeline([
         ("impute", SimpleImputer(strategy=imputation.get("categorical_strategy", "most_frequent"))),

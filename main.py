@@ -18,10 +18,12 @@ To compare several *tuned* models in one shot, run `python compare_models.py`.
 The locked test set is set aside and NOT touched here.
 """
 from datetime import datetime
+import os
 import tempfile
 import shutil
 import sys
 
+import joblib
 import yaml
 import optuna
 from sklearn.model_selection import StratifiedKFold
@@ -80,9 +82,11 @@ def main():
     selection_metric = cv_config["selection_metric"]
     scorers = build_scorers(metrics)
     n_jobs = cv_config.get("n_jobs", 1)
+    numeric_imputer = config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median")
     print(f"Model: {model_type}   |   selection metric: {selection_metric}   |   "
           f"{cv_config['n_splits']}-fold CV")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_test)} test rows locked away (not used)")
+    print(f"Numeric imputer: {numeric_imputer}   |   encoder: {config['preprocessing']['encoder']}")
 
     # Week 8: feature selection (a learned step) and a cache folder so the fitted preprocessing
     # and selection are reused across tuning trials instead of refit every time.
@@ -169,6 +173,7 @@ def main():
     row = {"run": run, "data": config["data"]["path"], "model": model_type, "tuned": tuning_enabled,
            "feature_selection": selection_desc,
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
+           "imputer": numeric_imputer,
            "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
            "metric": selection_metric, "mean": final_scores["validation"].mean(),
            "std": final_scores["validation"].std(ddof=1), "untuned": untuned, "floor": floor,
@@ -185,6 +190,13 @@ def main():
     path = save_run(config.get("output", {}).get("results_dir", "results"), run, config, report)
     print(f"\n{refit}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}")
     shutil.rmtree(cache, ignore_errors=True)
+
+    # Week 10: persist the final fitted pipeline so predict.py can score new people without retraining.
+    model_path = config.get("output", {}).get("model_path", "models/model.joblib")
+    os.makedirs(os.path.dirname(model_path) or ".", exist_ok=True)
+    pipeline.set_params(memory=None)                # the cache folder is gone; the saved model doesn't need it
+    joblib.dump(pipeline, model_path)
+    print(f"Saved fitted pipeline -> {model_path}")
 
 
 if __name__ == "__main__":
