@@ -146,6 +146,15 @@ feature_selection:
   search_space:                                     # tuned together with the model when tuning is on
     select__min_votes: {type: int, low: 1, high: 3}
 
+# Week 11: an anomaly-detection step between preprocessing and feature selection. It fits a
+# detector (Isolation Forest or LOF) on each fold's training rows and appends one column,
+# `anomaly_score` (how unusual each row is), so the model can use it and feature selection can
+# keep or drop it. Set method:"none" to run without it.
+anomaly:
+  method: "lof"          # none | isolation_forest | lof
+  n_neighbors: 20         # lof: larger than the largest group of identical rows (COMPAS: 14)
+  random_state: 42        # isolation_forest
+
 # The model main.py runs this time. Switch `type` (and params) to tune a different model;
 # compare_models.py tunes several at once into the README comparison table.
 model:

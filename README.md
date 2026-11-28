@@ -4,6 +4,37 @@ Number:20260658
 
 Name:Miguel Guerreiro
 
+## WEEK 11 — Anomaly detection
+
+This week the pipeline can measure *how unusual* each person is and hand that to the model as a feature. A new `AnomalyScore` step fits a detector — **Isolation Forest** (global: who's far from everyone?) or **LOF** (local: who sits in a sparser spot than their neighbours?) — on each fold's training rows and appends one column, `anomaly_score`. It sits right after preprocessing, before feature selection, switched in `config.yaml`:
+
+```yaml
+anomaly:
+  method: "none"     # none | isolation_forest | lof
+  n_neighbors: 20    # lof: must be larger than the biggest group of identical rows (COMPAS has 14)
+```
+
+**What changed.** `AnomalyScore` is a scikit-learn transformer in `src/preprocessing.py` (like `VoteSelector`): `fit` learns the detector on the training rows, `transform` scores any rows, so it runs unchanged in CV and on new people. `build_pipeline()` takes an `anomaly_config` and inserts the step after `prep`; `main.py` passes it and logs the method to `runs.csv` and the report header. `predict.py` needs nothing — the saved pipeline already carries the fitted detector. (One subtlety: LOF needs `novelty=True` to score new rows, and on its own training rows it uses `negative_outlier_factor_` so a point isn't counted as its own neighbour — handled in `fit_transform`.)
+
+**My guess, before running.** The theory separates *invalid* (age 150 → already turned into a gap), *extreme* (38 priors, but valid), and *anomalous* (each value plausible, the *combination* rare). So the real question: do the unusual people reoffend more? I checked the scores against the actual label first:
+
+| detector | overall reoffend | top-5% most unusual | everyone else | corr(score, reoffend) |
+|---|---|---|---|---|
+| Isolation Forest | 45.1% | **58.3%** | 44.4% | +0.08 |
+| LOF | 45.1% | 51.6% | 44.7% | +0.02 |
+
+Global outliers (Isolation Forest) *do* reoffend more — but the score's correlation with the label is tiny, and LOF's local outliers barely differ from average. And the unusualness that matters (many priors / juvenile records) is already in the features XGBoost sees. So I guessed: **the score won't help, and LOF might even hurt.**
+
+**The result** (three runs, tuning off, 5-fold, corrected paired t-test):
+
+| roc_auc | mean | diff vs none | p |
+|---|---|---|---|
+| **none** | 0.7240 | — | — |
+| isolation_forest | 0.7204 | −0.0036 | 0.294 |
+| lof | 0.7186 | −0.0054 | **0.022** |
+
+Guess confirmed. Isolation Forest is statistically indistinguishable from no score (p = 0.29) and even drifts slightly *down*; **LOF is significantly worse** (p = 0.022, lower in all five folds). The score is redundant: the "unusualness" that tracks reoffending lives in features the model already uses, so the extra column adds more noise than signal — and LOF's outliers are young, low-prior people parked next to tight clusters of near-identical rows, who reoffend near the baseline, so its column points at the wrong thing. **Default stays `method: none`** — the capability is there, it just doesn't earn its place on COMPAS.
+
 ## WEEK 10 — Missing data
 
 Imputation used to be hardcoded to the median, buried in `build_preprocessor`. Now it's a config switch — `numeric_strategy` picks one of five imputers, from a plain mean up to MICE and missForest. One line in `config.yaml`:
@@ -214,6 +245,7 @@ This table is updated after each practical class, so you can always see what cha
 | 8 | XGBoost & feature selection | `xgboost` (`XGBClassifier`) added to `src/model.py`; a learned `VoteSelector` step between preprocessing and the model, `build_pipeline` now taking a selection config and a cache `memory` folder; `corrected_paired_test` added to `src/evaluate.py`; `config.yaml` gains the `xgboost` search space and a `feature_selection` section; `main.py` tunes `select__min_votes` with the model, prints the features kept, and records the selection setting on the scoreboard (`src/results.py`) |
 | 9 | Beyond COMPAS — a new kind of target | `main.py` reads the config path as a command-line argument and maps string labels to integers via a new `data.target_labels` key; `config_multiclass.yaml` added for the 3-class `score_text` target (one-hot encoding, `roc_auc_ovr`, macro metrics, output to `results_multiclass/`); `src/evaluate.py`, `src/tuning.py` and `src/model.py` made class-count-agnostic (full probability matrix, `argmax` confusion matrix, top-class fairness FPR, multiclass-safe L1 selector with the `saga` solver) — every change branches on the number of classes so the binary run stays byte-identical |
 | 10 | Missing data, imputation & deployment | `src/preprocessing.py` gains a `_NUMERIC_IMPUTERS` registry (`median`, `mean`, `knn`, `iterative`/MICE, `random_forest`/missForest) and `build_preprocessor()` now **scales numeric columns before imputing**, so distance- and model-based imputers compare columns on one scale; `config.yaml` / `config_multiclass.yaml` gain `imputation` options and `output.model_path`; the chosen imputer is printed, written to the report header (`src/results.py`) and recorded in `runs.csv`; `main.py` now **saves the final fitted pipeline** to `models/model.joblib`, and a new `predict.py` loads it to score a CSV of new people from the terminal (one row out per row in); `.gitignore` gets `models/` and `predictions.csv`. Every imputer learns from the features only, never the target, so it runs unchanged at prediction time |
+| 11 | Anomaly detection | `src/preprocessing.py` gains an `AnomalyScore` transformer (Isolation Forest or LOF, fitted per fold) that appends an `anomaly_score` column; `build_pipeline()` takes `anomaly_config` and places the step after `prep`, before feature selection; `config.yaml` gains the `anomaly` section (`method: "none"` default); `main.py` passes it and records the method in `runs.csv` and the report header; `predict.py` unchanged. On COMPAS the score doesn't help — Isolation Forest is indistinguishable from none (p = 0.29), LOF is significantly worse (p = 0.022) — so it's off by default |
 
 ## Environment setup
 

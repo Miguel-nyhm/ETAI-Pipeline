@@ -83,10 +83,11 @@ def main():
     scorers = build_scorers(metrics)
     n_jobs = cv_config.get("n_jobs", 1)
     numeric_imputer = config["preprocessing"].get("imputation", {}).get("numeric_strategy", "median")
+    anomaly_method = (config.get("anomaly") or {}).get("method", "none")
     print(f"Model: {model_type}   |   selection metric: {selection_metric}   |   "
           f"{cv_config['n_splits']}-fold CV")
     print(f"Data:  {len(X_dev)} development rows   |   {len(X_test)} test rows locked away (not used)")
-    print(f"Numeric imputer: {numeric_imputer}   |   encoder: {config['preprocessing']['encoder']}")
+    print(f"Numeric imputer: {numeric_imputer}   |   encoder: {config['preprocessing']['encoder']}   |   anomaly: {anomaly_method}")
 
     # Week 8: feature selection (a learned step) and a cache folder so the fitted preprocessing
     # and selection are reused across tuning trials instead of refit every time.
@@ -97,7 +98,8 @@ def main():
         print(f"Feature selection: vote(min_votes={feature_selection.get('min_votes')})"
               f"{' (tuned)' if config.get('tuning', {}).get('enabled') else ''}")
 
-    pipeline = build_pipeline(config["preprocessing"], config["model"], feature_selection, memory=cache)
+    pipeline = build_pipeline(config["preprocessing"], config["model"], feature_selection, memory=cache,
+                              anomaly_config=config.get("anomaly"))
     floor_pipeline = build_pipeline(config["preprocessing"], {"type": "dummy"})
     floor_scores, _ = cross_validate_pipeline(floor_pipeline, X_dev, y_dev, cv,
                                               {selection_metric: scorers[selection_metric]}, selection_metric, n_jobs)
@@ -158,6 +160,8 @@ def main():
 
     # Which features the deployed model actually uses (all of them when selection is off).
     prep_names = pipeline.named_steps["prep"].get_feature_names_out()
+    if "anomaly" in pipeline.named_steps:
+        prep_names = pipeline.named_steps["anomaly"].get_feature_names_out(prep_names)
     if "select" in pipeline.named_steps:
         kept = list(prep_names[pipeline.named_steps["select"].get_support()])
         selection_desc = f"vote(min_votes={pipeline.named_steps['select'].min_votes})"
@@ -171,7 +175,7 @@ def main():
                + f"\nFeatures kept ({len(kept)} of {len(prep_names)}): {kept}\n")
 
     row = {"run": run, "data": config["data"]["path"], "model": model_type, "tuned": tuning_enabled,
-           "feature_selection": selection_desc,
+           "feature_selection": selection_desc, "anomaly": anomaly_method,
            "encoder": config["preprocessing"]["encoder"], "scaler": config["preprocessing"]["scaler"],
            "imputer": numeric_imputer,
            "params": str(config["model"].get("params")), "tuned_params": str(study.best_params) if tuning_enabled else "",
@@ -181,7 +185,7 @@ def main():
     runs = save_scores(config.get("output", {}).get("scoreboard", "results/runs.csv"), row)
     same = runs[(runs["data"] == row["data"]) & (runs["metric"] == selection_metric)]
     board = (same.sort_values("mean", ascending=False)
-             [["run", "model", "tuned", "feature_selection", "mean", "std", "untuned", "floor"]]
+             [["run", "model", "tuned", "feature_selection", "anomaly", "mean", "std", "untuned", "floor"]]
              .rename(columns={"mean": selection_metric})
              .to_string(index=False, float_format=lambda v: f"{v:.3f}"))
     print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")

@@ -27,10 +27,12 @@ def save_run(results_dir: str, run: str, config: dict, report_text: str) -> str:
     fs_line = (f"vote(min_votes={fs.get('min_votes')})" if fs.get("enabled") else "none")
     prep = config.get("preprocessing", {})
     imputer = prep.get("imputation", {}).get("numeric_strategy", "median")
+    anomaly = (config.get("anomaly") or {}).get("method", "none")
     header = (
         f"Run: {run}\n"
         f"Model: {config['model']['type']}  params={config['model'].get('params')}\n"
         f"Feature selection: {fs_line}\n"
+        f"Anomaly score: {anomaly}\n"
         f"Preprocessing: imputer={imputer}  encoder={prep.get('encoder')}  scaler={prep.get('scaler')}\n"
         f"Selection metric: {cv.get('selection_metric')}   metrics: {cv.get('metrics')}\n"
         f"Test size: {config['test_set']['size']}  "
