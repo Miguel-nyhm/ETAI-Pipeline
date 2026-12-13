@@ -151,7 +151,7 @@ feature_selection:
 # `anomaly_score` (how unusual each row is), so the model can use it and feature selection can
 # keep or drop it. Set method:"none" to run without it.
 anomaly:
-  method: "lof"          # none | isolation_forest | lof
+  method: "none"          # none | isolation_forest | lof
   n_neighbors: 20         # lof: larger than the largest group of identical rows (COMPAS: 14)
   random_state: 42        # isolation_forest
 
@@ -177,3 +177,14 @@ output:
   results_dir: "results"            # each run's full report is saved here as a timestamped .txt file
   scoreboard: "results/runs.csv"    # week 7: one row per run, appended -- the model comparison board
   model_path: "models/model.joblib" # week 10: the final fitted pipeline, loaded by predict.py (overwritten each run)
+
+# Week 13: explain the final model. When enabled, main.py saves permutation-importance, SHAP and
+# LIME plots to results/explain_<run>/ and writes both global rankings + the chosen people to the report.
+explain:
+  enabled: true
+  n_rows: 1000             # development rows SHAP explains for the global plots
+  n_background: 100        # rows that define "the average person" for SHAP
+  n_repeats: 5             # permutation importance: shuffles per column and fold
+  lime_num_features: 5     # features LIME's local linear model may use
+  random_state: 42
+  ids: [9783, 2656]        # values of diagnostics.id_column to explain locally (skipped if not in the dev set)

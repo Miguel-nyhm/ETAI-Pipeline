@@ -4,6 +4,52 @@ Number:20260658
 
 Name:Miguel Guerreiro
 
+## WEEK 13 — Explaining the model
+
+The pipeline can now say *why* it gives each person their probability. A new `src/explain.py` runs after the final refit and writes two kinds of explanation to `results/explain_<run>/`: **global** (which features the model leans on overall) and **local** (why one named person got their score). It's config-gated, so defaults leave every earlier run untouched.
+
+```yaml
+explain:
+  enabled: true
+  n_rows: 1000          # development rows SHAP summarises for the global view
+  n_background: 100     # rows that define "the average person"
+  n_repeats: 5          # permutation-importance shuffles per column and fold
+  lime_num_features: 5  # features LIME's local model may use
+  ids: [9783, 2656]     # people explained one-by-one
+```
+
+**What changed.** `src/explain.py` (permutation importance, SHAP via `TreeExplainer` on probabilities, LIME on the original columns, plus the plots); an `explain` section in `config.yaml`; a block in `main.py` after the scoreboard that saves the plots and writes both global rankings and the chosen people into the run report; `shap`, `lime` and `matplotlib` added to `requirements.txt`. Three tools, three different questions: **permutation importance** asks *how much does the score drop if I shuffle this column?* (global, calls the whole pipeline on each fold's validation rows); **SHAP** asks *how much does each feature push this prediction away from the average?* (it opens the model, so it sees features *after* preprocessing; local, averaged for the global view); **LIME** asks *what simple local rule mimics the model around this one person?* (fits a small weighted linear model and reports its fidelity R²).
+
+**Two notes on scope.** Feature selection is off, so all 10 features show. And the time-series week (**W12**) added *nothing* to the pipeline — it was a leakage checklist for the **project** (split in time, never shuffle, build lag features only from the past), with no new pipeline step.
+
+### Global — the three features that matter most (required step 3)
+
+| feature | permutation importance (drop in roc_auc) | mean \|SHAP\| (change in probability) |
+|---|---|---|
+| **priors_count** | 0.146 | 0.140 |
+| **age** | 0.046 | 0.062 |
+| **age_cat** | 0.018 | 0.055 |
+
+**Same three features, in the same order.** `priors_count` dominates both measures by a wide margin, with `age` second and `age_cat` third. The two methods ask different questions — one about *accuracy*, one about *moving the probability* — but they agree at the top because these three genuinely carry the model and their effects are large.
+
+They stop agreeing lower down, and `age_cat` already shows why: its mean |SHAP| (0.055) is nearly as big as `age`'s, yet its permutation importance (0.018) is small. `age` and `age_cat` encode the same thing, so shuffling `age_cat` alone barely dents accuracy — the model falls back on `age` for the overlap — but `age_cat` still *moves* individual probabilities, which SHAP credits. Same for `sex` and `juv_other_count`: a tiny roc_auc drop but a non-zero SHAP. Permutation importance discounts a feature whose information is duplicated elsewhere; SHAP shares the credit between them. So the headline agrees and the tail doesn't — which is exactly what you'd expect from two tools measuring two different things.
+
+### Two people, in plain words (required step 4)
+
+**Person 9783 — high risk, probability 0.85.** Starting from the average person (0.49):
+- *SHAP:* a high `priors_count` is the big push up (+0.19), being in the youngest age band adds +0.10, and a young `age` adds +0.04.
+- *LIME* (fidelity R² **0.68**): `priors_count > 4` → +0.37, `age ≤ 25` → +0.14, `age_cat = Less than 25` → +0.13.
+- **They agree:** many prior offences and being young drive the high score. LIME's fidelity (0.68) is reasonable, so its local rules can be trusted for this person.
+
+**Person 2656 — low risk, probability 0.17.**
+- *SHAP:* an older `age` is the big pull down (−0.15), few `priors_count` −0.11, and the older age band −0.05.
+- *LIME* (fidelity R² **0.23**): `priors_count ≤ 2` → −0.17, `age > 42` → −0.14, `juv_fel_count ≤ 0` → −0.12.
+- **They agree on the story** — older with a clean record → low risk — and even on the top two drivers. But LIME's fidelity here is only 0.23: the straight-line local model fits this neighbourhood poorly, so trust the *direction* and the *ranking*, not the exact weights.
+
+**Is LIME's fidelity high enough?** It depends on the person: 0.68 for 9783 (usable), 0.23 for 2656 (weak). That's the honest answer — LIME is a *local approximation*, and how good it is varies case by case, which is why it reports R² at all. Where it's low, I lean on SHAP, which is exact for this tree model. Both tools agree on the *direction* for both people, so the explanation holds; LIME just adds trustworthy precision only when its fidelity says so.
+
+*(Numbers from a 5-fold, tuning-off run with `anomaly.method: none`; the plots land in `results/explain_<run>/`, which is git-ignored.)*
+
 ## WEEK 11 — Anomaly detection
 
 This week the pipeline can measure *how unusual* each person is and hand that to the model as a feature. A new `AnomalyScore` step fits a detector — **Isolation Forest** (global: who's far from everyone?) or **LOF** (local: who sits in a sparser spot than their neighbours?) — on each fold's training rows and appends one column, `anomaly_score`. It sits right after preprocessing, before feature selection, switched in `config.yaml`:
@@ -246,6 +292,7 @@ This table is updated after each practical class, so you can always see what cha
 | 9 | Beyond COMPAS — a new kind of target | `main.py` reads the config path as a command-line argument and maps string labels to integers via a new `data.target_labels` key; `config_multiclass.yaml` added for the 3-class `score_text` target (one-hot encoding, `roc_auc_ovr`, macro metrics, output to `results_multiclass/`); `src/evaluate.py`, `src/tuning.py` and `src/model.py` made class-count-agnostic (full probability matrix, `argmax` confusion matrix, top-class fairness FPR, multiclass-safe L1 selector with the `saga` solver) — every change branches on the number of classes so the binary run stays byte-identical |
 | 10 | Missing data, imputation & deployment | `src/preprocessing.py` gains a `_NUMERIC_IMPUTERS` registry (`median`, `mean`, `knn`, `iterative`/MICE, `random_forest`/missForest) and `build_preprocessor()` now **scales numeric columns before imputing**, so distance- and model-based imputers compare columns on one scale; `config.yaml` / `config_multiclass.yaml` gain `imputation` options and `output.model_path`; the chosen imputer is printed, written to the report header (`src/results.py`) and recorded in `runs.csv`; `main.py` now **saves the final fitted pipeline** to `models/model.joblib`, and a new `predict.py` loads it to score a CSV of new people from the terminal (one row out per row in); `.gitignore` gets `models/` and `predictions.csv`. Every imputer learns from the features only, never the target, so it runs unchanged at prediction time |
 | 11 | Anomaly detection | `src/preprocessing.py` gains an `AnomalyScore` transformer (Isolation Forest or LOF, fitted per fold) that appends an `anomaly_score` column; `build_pipeline()` takes `anomaly_config` and places the step after `prep`, before feature selection; `config.yaml` gains the `anomaly` section (`method: "none"` default); `main.py` passes it and records the method in `runs.csv` and the report header; `predict.py` unchanged. On COMPAS the score doesn't help — Isolation Forest is indistinguishable from none (p = 0.29), LOF is significantly worse (p = 0.022) — so it's off by default |
+| 13 | Explaining the model | `src/explain.py` added — permutation importance (drop in roc_auc per shuffled column, measured per fold), SHAP (`TreeExplainer` on probabilities, read after preprocessing) and LIME (a local linear model on the original columns, with a fidelity R²), plus side-by-side ranking and per-person plots; `config.yaml` gains an `explain` section; `main.py` runs it after the scoreboard and writes both global rankings and the chosen people into the run report (images saved to `results/explain_<run>/`); `shap`, `lime` and `matplotlib` added to `requirements.txt`; `predict.py` unchanged. The two global rankings agree at the top (`priors_count` ≫ `age` > `age_cat` on both permutation importance and mean \|SHAP\|). *(Week 12 — time-dependent data — added nothing to the pipeline: a leakage checklist for the project only.)* |
 
 ## Environment setup
 

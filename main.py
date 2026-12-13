@@ -191,6 +191,18 @@ def main():
     print(f"\nScoreboard (runs on the same data and metric; best first)\n{board}")
     report += f"\nScoreboard:\n{board}\n"
 
+    # Week 13: explain the final model (global rankings + the chosen people), saved as images and text.
+    explain_config = config.get("explain", {})
+    if explain_config.get("enabled", False):
+        from src.explain import explain_global, explain_rows
+        explain_dir = os.path.join(config.get("output", {}).get("results_dir", "results"), f"explain_{run}")
+        ids = df_clean[config["diagnostics"]["id_column"]].loc[X_dev.index]
+        report += explain_global(pipeline, X_dev, y_dev, cv, config, explain_dir)
+        rows_to_explain = X_dev[ids.isin(explain_config.get("ids", [])).to_numpy()]
+        rows_to_explain.index = ids[rows_to_explain.index]
+        report += explain_rows(pipeline, X_dev, rows_to_explain, config, explain_dir)
+        print(f"Explanations saved to {explain_dir}")
+
     path = save_run(config.get("output", {}).get("results_dir", "results"), run, config, report)
     print(f"\n{refit}\nFull report (per-fold tables, tuning, confusion matrix, fairness): {path}")
     shutil.rmtree(cache, ignore_errors=True)
